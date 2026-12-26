@@ -48,7 +48,7 @@ Or with Docker:
 docker compose up -d      # → http://127.0.0.1:8000/, cache in a volume
 ```
 
-Putting it online with HTTPS: see **[docs/DEPLOY.md](docs/DEPLOY.md)**. CI publishes `ghcr.io/saintecroquette/autodj:latest` on every push to `main`.
+It's meant to run **locally** when you need it (the cache in `./data` grows over time, so later parties are faster). If you ever want it online with HTTPS, see **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
 ### Configuration (`.env`)
 

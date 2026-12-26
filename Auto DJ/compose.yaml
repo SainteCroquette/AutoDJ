@@ -4,8 +4,6 @@
 services:
   playlist-flow:
     build: .
-    # or use the image published by CI:
-    # image: ghcr.io/saintecroquette/autodj:latest
     restart: unless-stopped
     env_file: .env
     environment:

@@ -1,4 +1,6 @@
-# Deploying Playlist Flow
+# Deploying Playlist Flow (optional)
+
+The default way to use Playlist Flow is locally: `npm start`, then open `http://127.0.0.1:8000/`. This guide is for putting it online.
 
 Spotify only accepts **https** redirect URIs (or `http://127.0.0.1` for local use). So the server goes behind a TLS reverse proxy. The simplest setup is one VPS with Docker and Caddy, which gets Let's Encrypt certificates automatically.
 
@@ -21,8 +23,7 @@ cp .env.example .env
 ```yaml
 services:
   playlist-flow:
-    image: ghcr.io/saintecroquette/autodj:latest   # published by CI; or keep `build: .`
-    ports: !reset []                               # only Caddy is exposed
+    ports: !reset []        # only Caddy is exposed (image built from the Dockerfile)
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -48,8 +49,6 @@ docker compose up -d
 curl https://flow.example.com/api/health
 ```
 
-If the GHCR package is private, either make it public (GitHub → your profile → Packages → `autodj` → Package settings → Change visibility), or run `docker login ghcr.io` on the server with a token that has the `read:packages` scope.
-
 ## 3. Spotify dashboard
 
 Add `https://flow.example.com/` as a Redirect URI of your app, and add your friends' Spotify e-mails under **User Management** (5 max on the Personal tier).
@@ -57,7 +56,7 @@ Add `https://flow.example.com/` as a Redirect URI of your app, and add your frie
 ## Updating
 
 ```bash
-docker compose pull && docker compose up -d
+git pull && docker compose up -d --build
 ```
 
 The cache lives in the `cache` volume, so it survives updates. Back it up with `docker compose cp playlist-flow:/data/cache.sqlite ./backup.sqlite`.

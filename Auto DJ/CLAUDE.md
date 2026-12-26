@@ -37,7 +37,7 @@ A small Node server plus a framework-free page. It re-sequences a collaborative 
 - `.claude/skills/verify-ui`: check the page in a real browser (screenshot, e2e-mock).
 
 ## Repo layout
-Monorepo `SainteCroquette/AutoDJ` (git root = parent directory). This folder is the app; `brain/` next to it is a separate project. CI (`.github/workflows/ci.yml` at the repo root) runs the tests and publishes `ghcr.io/saintecroquette/autodj` on `main`.
+Monorepo `SainteCroquette/AutoDJ` (git root = parent directory). This folder is the app; `brain/` next to it is a separate project. CI (`.github/workflows/ci.yml` at the repo root) runs the offline tests. The owner runs the app locally (`npm start`); hosting is optional (docs/DEPLOY.md).
 
 ## Docs to keep in sync
 When behaviour changes, update `README.md`, `docs/ARCHITECTURE.md` (including the "Deviations" table), `docs/DEPLOY.md` if ops change, and this file.
