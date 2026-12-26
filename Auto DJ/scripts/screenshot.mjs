@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Headless smoke test of the real page: loads it, runs the demo, hovers the
 // chart, switches the arc, screenshots light + dark, fails on console errors.
-// Needs a running server (npm run serve) and Playwright available:
+// Needs a running server (npm start) and Playwright available:
 //   PW_CORE=/path/to/playwright-core/index.mjs CHROME=/path/to/chrome node scripts/screenshot.mjs
 // (falls back to `import('playwright-core')` / `import('playwright')`).
-const url = process.env.URL ?? 'http://127.0.0.1:8000/';
+const url = process.env.URL ?? 'http://127.0.0.1:8000/'; // npm start first
 const out = process.env.OUT ?? '/tmp/playlist-flow-shots';
 const load = async () => {
   for (const m of [process.env.PW_CORE, 'playwright-core', 'playwright'].filter(Boolean)) {

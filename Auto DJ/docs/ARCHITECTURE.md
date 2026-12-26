@@ -2,56 +2,79 @@
 
 ## Shape of the app
 
-A static single-page app with no build step and no npm runtime dependencies.
+A small Node server (zero npm dependencies: `node:http` and `node:sqlite`) plus a framework-free page.
 
 ```
-index.html            UI skeleton + strict CSP
-css/style.css         light/dark theme (validated categorical palette for set colours)
-js/config.js          deploy-time defaults (public Client ID / Last.fm key, repo URL)
-js/app.js             UI glue: state, rendering (textContent only), event wiring
-js/api/               network — the only modules that touch fetch/DOM-scripts
-  spotify.js          PKCE auth, playlist read/write (2026 /items endpoints)
-  lastfm.js           throttled, cached, retrying Last.fm client + bulk fetcher
-  deezer.js           OPTIONAL BPM via JSONP (opt-in)
-  cache.js            IndexedDB KV cache with TTL (memory fallback)
-js/core/              pure logic — no network, no DOM, fully unit-tested
-  normalize.js        artist/title normalisation for matching
-  tags.js             tag cleaning, energy dictionary, pile naming (TF-IDF)
-  similarity.js       evidence → weighted edges between playlist tracks
-  graph.js            components, Louvain, modularity, clusterTracks()
-  sequence.js         arc ordering, flow paths, bridges, artist declumping
-  pipeline.js         analyze(items, data, options) → result
-  apply.js            copy / sets / in-place (move planning), CSV/text export
-  serialize.js        snapshot (items + Last.fm data) for offline replays
-js/demo/fixture.js    deterministic demo playlist + synthetic Last.fm data
-scripts/inspect.mjs   CLI: replay the pipeline on the demo or on a snapshot
-tests/*.test.mjs      node:test (offline mocks + skipped-by-default live tests)
+index.html, css/, js/      the page (served by the server; plain ES modules, no build)
+  js/app.js                UI glue: state, rendering (textContent only), event wiring
+  js/api/spotify.js        PKCE auth + playlist read/write (2026 /items endpoints), in the browser
+  js/api/flowserver.js     client for our server's job API + conversion to pipeline data
+  js/core/                 pure logic: no network, no DOM, fully unit-tested
+    normalize.js           artist/title normalisation for matching
+    tags.js                tag cleaning, energy dictionary, pile naming (TF-IDF)
+    similarity.js          evidence → weighted edges between playlist tracks
+    graph.js               components, Louvain, modularity, clusterTracks()
+    sequence.js            arc ordering, flow paths, bridges, artist declumping
+    pipeline.js            analyze(items, data, options) → result
+    apply.js               copy / sets / in-place (move planning), CSV/text export
+    serialize.js           snapshot (items + similarity data) for offline replays
+  js/demo/fixture.js       deterministic demo playlist + synthetic similarity data
+server/
+  index.js                 entry: env config, wiring
+  start.js                 startServer({lb, cache, deezer, config}): also used by e2e with fakes
+  app.js                   HTTP: static whitelist + JSON API, validation, per-IP limit, CSP
+  jobs.js                  in-memory job queue (concurrency 2, results kept 1 h)
+  enrich.js                tracks → MBIDs → metadata/tags → similar recordings/artists (→ BPM)
+  resolve.js               pure: pick the canonical recording among search candidates
+  listenbrainz.js          ListenBrainz/MusicBrainz client, per-host rate limiting, retries
+  deezer.js                optional BPM lookup
+  db.js                    SQLite KV cache with TTLs (shared by all users)
+  ratelimit.js             serialised per-host limiter
+scripts/                   inspect (offline replay), live-check (real data), e2e-mock, screenshot
+tests/                     node:test: core, api clients, server/HTTP; live tests opt-in
 ```
 
-Data flow: `Spotify items` + `Last.fm data` → `analyze()` → `result` → render / apply.
-`analyze()` is pure and fast (milliseconds for hundreds of tracks). Every tuning control re-runs it with no network calls.
+Data flow:
 
-## Similarity graph (`similarity.js`)
+```
+browser: Spotify /items ─► tracks ─► POST /api/jobs ─► poll ─► result ─► toPipelineData ─► analyze() ─► render/save
+server:  job ─► cache? ─► (miss) ListenBrainz/MusicBrainz ─► cache ─► result
+```
 
-Nodes are the unique playlist tracks. Edge evidence comes from several sources, and each source keeps the max over both directions:
+`analyze()` is pure and runs in the browser in milliseconds. Every tuning control re-runs it with no network calls. The **server never sees Spotify tokens**: it receives only `{id, name, artists}` per track.
+
+## Similarity data (`server/enrich.js`)
+
+Per job, every step is served from the SQLite cache when possible:
+
+1. **Match** each Spotify track to a MusicBrainz *recording*:
+   - with `LISTENBRAINZ_TOKEN`: the batched MBID mapper (`POST /1/metadata/lookup/`);
+   - otherwise: Labs `recording-search` (MusicBrainz structured search as a second chance). `resolve.js` keeps candidates whose artist credit and normalised title match, and drops covers, live, karaoke, remix and demo versions unless the Spotify title has the same marker. The most-listened candidate wins (`POST /1/popularity/recording`), because search ranking often puts covers first.
+2. **Metadata** (batched): artist MBIDs, plus tags for recording, release group and artist (MusicBrainz genres and folksonomy tags).
+3. **Similar recordings** (Labs `similar-recordings`, batched 10 per call). This is listening-session co-occurrence, the open equivalent of "song radio".
+4. **Similar artists** (Labs `similar-artists`, one call per artist).
+5. Optional **BPM** (Deezer search → track).
+
+Scores are normalised per list (best = 1) and lists are de-duplicated by MBID. TTLs: matches 180 d, metadata 60 d, similarity 30 d, misses 14 d. Transient upstream failures are recorded in `failures` and **not cached**, so the next run retries them.
+
+## Similarity graph (`js/core/similarity.js`)
+
+Nodes are the unique playlist tracks. Edge evidence comes from several sources, each keeping the max over both directions:
 
 | source | value | why |
 |---|---|---|
-| `track` | Last.fm `track.getSimilar` match (0..1) × 1.0 | Primary signal: the closest public equivalent of "song radio". |
-| `artist` | `artist.getSimilar` match × 0.5 | Track similarity is empty for most non-hit tracks. Artist similarity is far denser and rescues the long tail. |
-| `sameArtist` | 0.55 | Two songs by one artist belong to the same set. Declumping later keeps them apart in the order. |
-| `tags` | (cosine − 0.5) / 0.5 × 0.35, if cosine ≥ 0.5 | Weakest signal. Mainly attaches otherwise isolated tracks. |
+| `track` | similar-recording match (0..1) × 1.0 | Primary signal. Matched by recording MBID, falling back to the normalised `artist\|title` key, because different releases of a song can have different MBIDs. |
+| `artist` | similar-artist match × 0.5 | Much denser than recording similarity; rescues the long tail. |
+| `sameArtist` | 0.55 | Two songs by one artist belong in the same set. Declumping keeps them apart in the order. |
+| `tags` | (cosine − 0.5) / 0.5 × 0.35, if cosine ≥ 0.5 | Weakest. Mostly attaches otherwise isolated tracks. |
 
-Sources combine with a **noisy-OR** (`1 − Π(1 − wᵢ)`): independent evidence adds up but never exceeds 1.
-Edges are only created between tracks that are *in the playlist*. A Last.fm result is matched back on the normalised `artist|title` key (accents, "The", `&`, "- Remastered 2011", "(feat. X)", "(Live)" and "[… Remix]" are stripped). There's never a free-text search, so remixes and edits can't attach to the wrong version.
-
-Tag vectors are the track's top tags, topped up with the artist's tags at 0.4–0.8 weight because track tags are sparse. Junk tags ("seen live", "favorites", nationalities, years, artist names) are dropped.
+Sources combine with a **noisy-OR** (`1 − Π(1 − wᵢ)`). Edges are only created between tracks that are *in the playlist*. Tag vectors are the recording and release-group tags, topped up with the artist's tags. Junk tags (nationalities, years, "seen live", artist names) are dropped.
 
 ## Clustering (`graph.js`)
 
 1. **Tier 1**: connected components over edges with `w ≥ minWeight` (default 0.15).
 2. **Tier 2**: a pile is "too big" if it has more than `maxPileFrac` (default 25%) of the playlist, or lasts longer than `maxPileMinutes` (default 75, about one DJ set). Too-big piles are split with **Louvain** (our own deterministic implementation, seeded visiting order). Resolution is raised ×1.6 until the pile splits. A split is accepted only if its **modularity ≥ 0.1** and no shard is smaller than `minPileSize`. A homogeneous blob (all songs genuinely similar) therefore stays one set instead of being shattered.
-3. **Tiny piles** (< 3 songs) merge into the pile they're most connected to, counting *all* edges, even those below the threshold. A connected pair with no tie to anything else stays a mini-set. Songs with no connection at all, or no Last.fm data, become **orphans**: listed in the report and appended at the end in their original order.
+3. **Tiny piles** (< 3 songs) merge into the pile they're most connected to, counting *all* edges, even those below the threshold. A connected pair with no tie to anything else stays a mini-set. Songs with no connection at all, or no similarity data, become **orphans**: listed in the report and appended at the end in their original order.
 
 Piles are named from their tags with a TF-IDF score, so they get *distinctive* names ("post-punk · new wave") instead of "rock" everywhere.
 
@@ -81,23 +104,29 @@ where `arc` is a curve (party: 0.45 → 1.0 at 65% → 0; also ramp, plateau and
 
 ## API constraints we design around (as of Dec 2026)
 
-- Gone for new apps since Nov 2024: `audio-features`, `audio-analysis`, recommendations, related artists, algorithmic/radio playlists. **Never** call them or scrape around them.
-- Feb 2026: `/playlists/{id}/tracks` → `/playlists/{id}/items`, and `/users/{id}/playlists` → `/me/playlists`. Track `popularity` and `linked_from` were removed for Personal-tier apps, so popularity is **not** used. `external_ids` (ISRC) is treated as optional. Playlist items can come as `item` (2026 schema) or `track` (legacy); both are accepted.
-- Personal tier: the owner needs Premium; at most the owner plus 5 allow-listed users per Client ID. That's why the Client ID is user-configurable in the UI.
-- Redirect URIs: https, or `http://127.0.0.1:<port>` loopback (no `localhost`).
-- Last.fm: about 5 req/s allowed, and we use about 4 with jitter. Error 29 (rate limit), 11, 16 and 8 are retried with exponential backoff. Error 6 (not found) is cached as empty. 10, 26 and 4 (bad key) are fatal. Network errors are retried, then treated as "no data" (not cached).
-- Deezer: no CORS, so JSONP only. It's opt-in because it executes a third-party script. BPM is often 0, so it's best effort.
+- **Spotify**:
+  - Gone for new apps since Nov 2024: `audio-features`, `audio-analysis`, recommendations, related artists, radio. **Never** call or scrape around them.
+  - Feb 2026: `/playlists/{id}/tracks` became `/playlists/{id}/items`, and `/users/{id}/playlists` became `/me/playlists`. `popularity` and `linked_from` were removed for Personal apps; `external_ids` is treated as optional; items can come as `item` or `track`.
+  - Personal tier: the owner needs Premium, and at most the owner plus 5 allow-listed users per Client ID. That's why a per-browser Client ID override exists.
+  - Redirect URIs: https, or `http://127.0.0.1:<port>` (no `localhost`).
+- **Last.fm**: since 1 Dec 2026, holding an API key requires a **Pro subscription**, so it's no longer used (possible optional provider later).
+- **ListenBrainz/MusicBrainz**:
+  - Free and open data; no key for everything we use. The `/1/metadata/lookup` mapper needs a free user token.
+  - Rules: about 1 req/s per client, a meaningful `User-Agent` with contact info, honour `X-RateLimit-*` headers (the api host advertises 30 req / 10 s). Some Labs endpoints were removed in 2026 after AI-scraper abuse, so be a good citizen: global limiter, long cache TTLs.
+  - Labs endpoints are "labs": algorithm names are configurable in `server/listenbrainz.js` (`ALGORITHMS`).
+- **Deezer**: public API, 50 req / 5 s, BPM often 0. Server side only.
 
 ## Deviations from the original brief (and why)
 
 | Brief | What we did | Why |
 |---|---|---|
-| Python CLI | Static web app (plain ES modules) | The owner wants a page anyone can use from GitHub Pages. A CLI would duplicate the core logic. `scripts/inspect.mjs` covers the "terminal report" need. |
-| `track.getSimilar` only | + `artist.getSimilar`, same artist, tag cosine (noisy-OR) | Track similarity is very sparse outside hits. Without these, most of a party playlist ends up isolated. |
+| Python CLI | Node server + framework-free page | The owner wants a web app anyone can use, with a shared cache (first version was a GitHub Pages static app). A CLI would duplicate the core logic. `scripts/inspect.mjs` covers the "terminal report" need. |
+| Last.fm `track.getSimilar` | ListenBrainz similar recordings + similar artists, MusicBrainz tags | Last.fm requires a Pro subscription since Dec 2026. ListenBrainz is open data and free. |
+| Track similarity only | + similar artists, same artist, tag cosine (noisy-OR) | Track similarity is sparse outside hits. Without these, most of a party playlist ends up isolated. |
 | Popularity heuristic | Dropped | `popularity` was removed from the API for Personal apps (Feb 2026). |
 | `PUT …/tracks` replace for in-place | Move operations on `/items` | Preserves who added what. `/tracks` no longer exists. |
-| Apple MusicKit tempo layer | Deezer JSONP (opt-in) | MusicKit needs a developer token signed with a private key. That's impossible to keep secret in a static page. |
-| `LASTFM_SHARED_SECRET`, env vars | API key only, entered in Settings / `config.js` | Read-only Last.fm methods don't need the secret, and a static page has no environment. |
+| Apple MusicKit tempo layer | Deezer, server side (best effort) | MusicKit needs a signed developer token and an Apple developer account. Deezer is free; BPM coverage is partial. |
+| JSON/SQLite cache of API responses | Shared server-side SQLite cache with TTLs, per-host rate limiting | One cache for everyone, so popular songs are instant and upstream load stays flat. |
 | Louvain from networkx | Own deterministic Louvain + modularity guard | No Python. The guard prevents splitting homogeneous piles into noise. |
 | "Bridge = best track in B vs A" | Joint (exit of A, entry of B) choice | Gives better transitions, because the exit track is chosen too. |
 | Release-date ordering within a pile | Default is a similarity path; era and bpm modes are available | Smoother transitions for DJs. Era is still one click away. |

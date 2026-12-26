@@ -197,7 +197,7 @@ function split(pile, edges, opts) {
  * @param {string[]} ids          track ids in playlist order
  * @param {Array} edgeList        [{a, b, w}]
  * @param {object} opts           see DEFAULT_CLUSTER_OPTS; plus durations: Map id→ms,
- *                                noData: Set of ids with no Last.fm data at all
+ *                                noData: Set of ids with no similarity data at all
  * @returns {{piles: string[][], orphans: string[]}}
  */
 export function clusterTracks(ids, edgeList, opts = {}) {

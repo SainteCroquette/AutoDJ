@@ -2,15 +2,12 @@
 // Untrusted strings (track names, playlist names) are only ever inserted with
 // textContent — never innerHTML.
 
-import { CONFIG } from './config.js';
 import { SpotifyClient, parsePlaylistId, defaultRedirectUri } from './api/spotify.js';
-import { LastfmClient, fetchLastfmData } from './api/lastfm.js';
-import { DeezerBpm } from './api/deezer.js';
-import { defaultCache } from './api/cache.js';
+import { getConfig, enrichOnServer, toPipelineData } from './api/flowserver.js';
 import { analyze, DEFAULT_OPTIONS } from './core/pipeline.js';
 import { ARCS } from './core/sequence.js';
 import { applyCopy, applySets, applyInPlace, toCSV, toText, clockAt } from './core/apply.js';
-import { demoPlaylist, demoLastfm } from './demo/fixture.js';
+import { demoPlaylist, demoSimilarity } from './demo/fixture.js';
 import { toSnapshot } from './core/serialize.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -52,20 +49,17 @@ function toast(msg, { error = false, ms = 5000 } = {}) {
 function busy(btn, on) { if (btn) btn.disabled = on; }
 
 // ------------------------------------------------------------------ state
-const settings = {
-  clientId: CONFIG.spotifyClientId,
-  lastfmKey: CONFIG.lastfmApiKey,
-  deezer: false,
-  ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'),
-};
-const lfCache = defaultCache('lastfm');
-const dzCache = defaultCache('deezer');
+// settings.clientId is an optional per-browser override of the server's
+// SPOTIFY_CLIENT_ID (Spotify Personal apps allow only owner + 5 users).
+const settings = { clientId: '', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+let serverConfig = {};
+const clientId = () => settings.clientId || serverConfig.spotifyClientId || '';
 let spotify = makeSpotify();
 const state = { playlist: null, items: null, lfData: null, bpm: null, result: null, demo: false, abort: null, me: null };
 const tune = { ...DEFAULT_OPTIONS, start: '21:00', useBpm: false };
 
 function makeSpotify() {
-  return new SpotifyClient({ clientId: settings.clientId, redirectUri: defaultRedirectUri() });
+  return new SpotifyClient({ clientId: clientId(), redirectUri: defaultRedirectUri() });
 }
 
 // ------------------------------------------------------------------ connect
@@ -74,11 +68,8 @@ async function renderConnect() {
   const hint = $('#setup-hint');
   $('#btn-login').hidden = spotify.loggedIn;
   $('#btn-logout').hidden = !spotify.loggedIn;
-  const missing = [];
-  if (!settings.clientId) missing.push('a Spotify Client ID');
-  if (!settings.lastfmKey) missing.push('a Last.fm API key');
-  hint.hidden = !missing.length;
-  hint.textContent = missing.length ? `To use your own playlists, open Settings and add ${missing.join(' and ')} (free, ~3 minutes — see the README). The demo works without anything.` : '';
+  hint.hidden = !!clientId();
+  hint.textContent = clientId() ? '' : 'To use your own playlists, open Settings and add a Spotify Client ID (free, ~3 minutes — see the README). The demo works without anything.';
   if (!spotify.loggedIn) { status.textContent = 'Not connected.'; $('#step-pick').hidden = true; return; }
   try {
     state.me = state.me ?? await spotify.me();
@@ -120,7 +111,6 @@ function showProgress(text, value) {
 }
 
 async function startAnalysis(playlistId) {
-  if (!settings.lastfmKey) { toast('Add a Last.fm API key in Settings first.', { error: true }); openSettings(); return; }
   state.demo = false;
   state.abort?.abort();
   const abort = new AbortController();
@@ -133,12 +123,8 @@ async function startAnalysis(playlistId) {
     state.items = items;
     state.bpm = null;
     const tracks = items.filter((i) => !i.isLocal && i.uri?.startsWith('spotify:track:'));
-    const lf = new LastfmClient({ apiKey: settings.lastfmKey, cache: lfCache });
-    showProgress(`Asking Last.fm what ${tracks.length} songs sound like…`, 0);
-    state.lfData = await fetchLastfmData(lf, tracks, {
-      signal: abort.signal,
-      onProgress: (d, t) => showProgress(`Asking Last.fm what ${tracks.length} songs sound like… ${d}/${t} (${lf.stats.cacheHits} from cache)`, d / t),
-    });
+    state.tracks = tracks;
+    state.lfData = await fetchSimilarity(tracks, { bpm: false, signal: abort.signal });
     if (abort.signal.aborted) return;
     tune.useBpm = false;
     recompute();
@@ -149,12 +135,39 @@ async function startAnalysis(playlistId) {
   }
 }
 
+const PHASE_TEXT = {
+  queued: 'Waiting for the server…',
+  match: 'Finding the songs in MusicBrainz',
+  meta: 'Reading genres and artists',
+  'similar-songs': 'Asking ListenBrainz which songs sound alike',
+  'similar-artists': 'Asking ListenBrainz which artists sound alike',
+  tempo: 'Looking up tempos',
+  done: 'Done',
+};
+
+/** Server job → pipeline data. Shows progress; songs already cached by anyone are instant. */
+async function fetchSimilarity(tracks, { bpm, signal }) {
+  showProgress(`Sending ${tracks.length} songs to the server…`, 0);
+  const result = await enrichOnServer(tracks, {
+    bpm,
+    signal,
+    onProgress: (job) => {
+      const p = job.progress ?? {};
+      const step = p.total ? ` ${Math.round(p.done)}/${p.total}` : '';
+      const queue = job.status === 'queued' && job.position > 1 ? ` (position ${job.position} in queue)` : '';
+      showProgress(`${PHASE_TEXT[p.phase] ?? p.phase ?? '…'}${step}${queue}`, p.overall ?? 0);
+    },
+  });
+  state.serverStats = result.stats;
+  return toPipelineData(result, tracks);
+}
+
 function startDemo() {
   const demo = demoPlaylist();
   state.demo = true;
   state.playlist = { id: null, name: demo.name, owner: 'demo', collaborative: true };
   state.items = demo.items;
-  state.lfData = demoLastfm(demo.items);
+  state.lfData = demoSimilarity(demo.items);
   state.bpm = state.lfData.bpm;
   recompute();
   $('#results').scrollIntoView({ behavior: 'smooth' });
@@ -182,7 +195,7 @@ function renderResults() {
     stat(r.piles.length, 'sets'),
     stat(fmtDur(r.totalMs), 'of music'),
     stat(r.stats.artists, 'artists'),
-    stat(`${Math.round((100 * r.stats.withTrackSimilar) / Math.max(1, r.tracks.length))}%`, 'known to Last.fm'),
+    stat(`${Math.round((100 * r.stats.withTrackSimilar) / Math.max(1, r.tracks.length))}%`, 'with similarity data'),
   );
   renderChart(r);
   renderSets(r);
@@ -295,12 +308,14 @@ function renderWarnings(r) {
   const items = [];
   const names = (ids) => ids.map((id) => { const t = r.trackById.get(id) ?? state.items.find((i) => i.id === id); return `${t.artists[0] ?? '?'} — ${t.name}`; });
   const listItem = (summary, list) => h('li', {}, h('details', {}, h('summary', {}, summary), h('ul', {}, list.map((n) => h('li', {}, n)))));
-  if (r.orphans.length) items.push(listItem(`${r.orphans.length} song(s) Last.fm couldn't connect to anything — placed at the end, in their original order.`, names(r.orphans)));
+  if (r.orphans.length) items.push(listItem(`${r.orphans.length} song(s) couldn't be connected to anything (unknown to ListenBrainz/MusicBrainz) — placed at the end, in their original order.`, names(r.orphans)));
   if (r.duplicates.length) items.push(listItem(`${r.duplicates.length} duplicate(s) skipped (kept the first version).`, r.duplicates.map((d) => `${d.item.artists[0]} — ${d.item.name}`)));
   if (r.local.length) items.push(listItem(`${r.local.length} local file(s) / unsupported item(s) can't be placed by apps — left out of copies, moved to the end in place.`, r.local.map((t) => `${t.artists[0] ?? ''} — ${t.name}`)));
   if (r.backToBack.length) items.push(h('li', {}, `${r.backToBack.length} unavoidable back-to-back artist(s) (a set is dominated by one artist).`));
   const failed = state.lfData?.failures?.length ?? 0;
-  if (failed) items.push(h('li', {}, `${failed} Last.fm request(s) failed (network/rate limit). Re-analysing later will retry them; everything else is cached.`));
+  if (failed) items.push(h('li', {}, `${failed} upstream request(s) failed (network/rate limit). Re-analysing later will retry them; everything else is cached on the server.`));
+  const unmatched = state.lfData?.trackMbid ? r.tracks.filter((t) => !state.lfData.trackMbid.has(t.id)) : [];
+  if (unmatched.length) items.push(listItem(`${unmatched.length} song(s) not found in MusicBrainz — grouped by tags/artist only.`, unmatched.map((t) => `${t.artists[0] ?? ''} — ${t.name}`)));
   $('#warnings').replaceChildren(...items);
   $('#warnings-card').hidden = !items.length;
 }
@@ -358,10 +373,9 @@ async function onTune(ev) {
   tune.dedupe = f.dedupe.value;
   if (ev?.target === f.bpm) {
     if (f.bpm.checked && !state.demo && !state.bpm) {
-      if (!settings.deezer) {
+      if (!serverConfig.tempo) {
         f.bpm.checked = false;
-        toast('Enable the Deezer BPM lookup in Settings first (it is experimental and off by default).');
-        openSettings();
+        toast('Tempo lookup is disabled on this server.');
         return;
       }
       await fetchBpm();
@@ -375,12 +389,13 @@ async function onTune(ev) {
 }
 
 async function fetchBpm() {
-  const dz = new DeezerBpm({ cache: dzCache });
-  const tracks = state.result.tracks;
-  showProgress('Looking up tempos on Deezer…', 0);
+  const tracks = state.tracks ?? state.result.tracks;
   try {
-    state.bpm = await dz.fetchAll(tracks, (d, t) => showProgress(`Looking up tempos on Deezer… ${d}/${t}`, d / t));
+    const data = await fetchSimilarity(tracks, { bpm: true });
+    state.bpm = data.bpm ?? new Map();
     toast(`Found a BPM for ${state.bpm.size}/${tracks.length} songs.`);
+  } catch (e) {
+    toast(e.message, { error: true });
   } finally {
     $('#step-progress').hidden = true;
   }
@@ -415,20 +430,17 @@ async function save(kind, btn) {
 function openSettings() {
   const f = $('#form-settings');
   f.clientId.value = settings.clientId ?? '';
-  f.lastfmKey.value = settings.lastfmKey ?? '';
-  f.deezer.checked = !!settings.deezer;
+  f.clientId.placeholder = serverConfig.spotifyClientId ? `server default: ${serverConfig.spotifyClientId.slice(0, 6)}…` : '32 hex characters';
   $('#redirect-uri').textContent = defaultRedirectUri();
-  lfCache.size().then((n) => { $('#cache-size').textContent = `${n ?? 0} cached responses`; });
   $('#dlg-settings').showModal();
 }
 
 function onSettingsClose() {
   if ($('#dlg-settings').returnValue !== 'save') return;
   const f = $('#form-settings');
-  const changedClient = f.clientId.value.trim() !== settings.clientId;
+  const before = clientId();
   settings.clientId = f.clientId.value.trim();
-  settings.lastfmKey = f.lastfmKey.value.trim();
-  settings.deezer = f.deezer.checked;
+  const changedClient = clientId() !== before;
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   if (changedClient) { spotify.logout(); spotify = makeSpotify(); state.me = null; }
   renderConnect();
@@ -437,14 +449,16 @@ function onSettingsClose() {
 
 // ------------------------------------------------------------------ boot
 async function boot() {
-  $('#repo-link').href = CONFIG.repoUrl;
+  serverConfig = await getConfig();
+  if (serverConfig.repoUrl) $('#repo-link').href = serverConfig.repoUrl;
+  spotify = makeSpotify();
   try {
     if (await spotify.handleRedirect()) toast('Spotify connected.');
   } catch (e) {
     toast(e.message, { error: true, ms: 9000 });
   }
   $('#btn-login').addEventListener('click', async () => {
-    if (!settings.clientId) { toast('Add your Spotify Client ID in Settings first.'); openSettings(); return; }
+    if (!clientId()) { toast('Add your Spotify Client ID in Settings first.'); openSettings(); return; }
     try { await spotify.login(); } catch (e) { toast(e.message, { error: true }); }
   });
   $('#btn-logout').addEventListener('click', () => { spotify.logout(); state.me = null; playlistsLoaded = false; renderConnect(); });
@@ -453,7 +467,6 @@ async function boot() {
   $('#btn-help').addEventListener('click', () => $('#dlg-help').showModal());
   $('#dlg-settings').addEventListener('close', onSettingsClose);
   $('#btn-copy-redirect').addEventListener('click', () => navigator.clipboard?.writeText(defaultRedirectUri()).then(() => toast('Redirect URI copied.')));
-  $('#btn-clear-cache').addEventListener('click', async () => { await lfCache.clear(); await dzCache.clear(); $('#cache-size').textContent = 'cache cleared'; });
   $('#form-playlist').addEventListener('submit', (ev) => {
     ev.preventDefault();
     if (!spotify.loggedIn) { toast('Connect Spotify first.'); return; }

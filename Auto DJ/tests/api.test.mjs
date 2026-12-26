@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { LastfmClient, fetchLastfmData, LastfmError } from '../js/api/lastfm.js';
 import { SpotifyClient, normaliseItem, parsePlaylistId } from '../js/api/spotify.js';
-import { MemoryCache } from '../js/api/cache.js';
+import { enrichOnServer, toPipelineData, FlowServerError } from '../js/api/flowserver.js';
 import { cleanQueryTitle } from '../js/core/normalize.js';
 
 const res = (body, status = 200, headers = {}) => ({ status, ok: status < 300, json: async () => body, headers: { get: (k) => headers[k] ?? null } });
@@ -13,62 +12,6 @@ test('cleanQueryTitle keeps case but drops version noise', () => {
   assert.equal(cleanQueryTitle('A Forest - 2005 Remaster'), 'A Forest');
   assert.equal(cleanQueryTitle('Take Me Out (feat. X)'), 'Take Me Out');
   assert.equal(cleanQueryTitle('Love - Hate'), 'Love - Hate');
-});
-
-test('lastfm: parses getSimilar, caches, sends cleaned title', async () => {
-  const urls = [];
-  const fetchImpl = async (url) => {
-    urls.push(url);
-    return res({ similartracks: { track: [{ name: 'Glory Box', match: '0.8', artist: { name: 'Portishead' } }] } });
-  };
-  const c = new LastfmClient({ apiKey: 'k', fetchImpl, sleep: noSleep, rps: 1000 });
-  const r1 = await c.trackSimilar('Massive Attack', 'Teardrop - 2006 Remaster');
-  const r2 = await c.trackSimilar('Massive Attack', 'Teardrop - 2006 Remaster');
-  assert.deepEqual(r1, [{ artist: 'Portishead', name: 'Glory Box', match: 0.8 }]);
-  assert.deepEqual(r2, r1);
-  assert.equal(urls.length, 1);
-  assert.match(urls[0], /track=Teardrop&/);
-  assert.match(urls[0], /method=track.getSimilar/);
-});
-
-test('lastfm: single-object responses are wrapped in arrays', async () => {
-  const c = new LastfmClient({ apiKey: 'k', fetchImpl: async () => res({ toptags: { tag: { name: 'trip-hop', count: 100 } } }), sleep: noSleep, rps: 1000 });
-  assert.deepEqual(await c.artistTags('Tricky'), [{ name: 'trip-hop', count: 100 }]);
-});
-
-test('lastfm: retries rate limit (29) then succeeds; "not found" (6) is cached as empty', async () => {
-  let n = 0;
-  const fetchImpl = async (url) => {
-    if (url.includes('Unknown')) return res({ error: 6, message: 'Track not found' });
-    return ++n < 3 ? res({ error: 29, message: 'Rate limit' }, 429) : res({ similarartists: { artist: [{ name: 'B', match: '1' }] } });
-  };
-  const c = new LastfmClient({ apiKey: 'k', fetchImpl, sleep: noSleep, rps: 1000 });
-  assert.deepEqual(await c.artistSimilar('A'), [{ name: 'B', match: 1 }]);
-  assert.equal(n, 3);
-  assert.deepEqual(await c.artistSimilar('Unknown'), []);
-  assert.equal(c.stats.requests, 4);
-  await c.artistSimilar('Unknown');
-  assert.equal(c.stats.requests, 4); // cached miss
-});
-
-test('lastfm: persistent failure → undefined (no crash, not cached); invalid key is fatal', async () => {
-  const cache = new MemoryCache();
-  const c = new LastfmClient({ apiKey: 'k', cache, fetchImpl: async () => { throw new TypeError('network'); }, sleep: noSleep, rps: 1000, maxRetries: 2 });
-  assert.equal(await c.trackSimilar('A', 'B'), undefined);
-  assert.equal(await cache.size(), 0);
-  const bad = new LastfmClient({ apiKey: 'k', fetchImpl: async () => res({ error: 10, message: 'Invalid API key' }, 403), sleep: noSleep, rps: 1000 });
-  await assert.rejects(bad.artistTags('A'), LastfmError);
-});
-
-test('fetchLastfmData: partial failures become empty data + failure list', async () => {
-  const fetchImpl = async (url) => (url.includes('Broken') ? res({ error: 16, message: 'temp' }, 500) : res({ similartracks: { track: [] }, toptags: { tag: [] }, similarartists: { artist: [] } }));
-  const c = new LastfmClient({ apiKey: 'k', fetchImpl, sleep: noSleep, rps: 1000, maxRetries: 1 });
-  const tracks = [{ id: 'p0', name: 'Ok', artists: ['Fine'] }, { id: 'p1', name: 'Broken', artists: ['Band'] }];
-  const progress = [];
-  const data = await fetchLastfmData(c, tracks, { onProgress: (d, t) => progress.push([d, t]) });
-  assert.deepEqual(data.trackSimilar.get('p1'), []);
-  assert.deepEqual(data.failures, [{ id: 'p1', what: 'track.getSimilar' }]);
-  assert.deepEqual(progress.at(-1), [8, 8]);
 });
 
 test('spotify: parsePlaylistId accepts URLs, URIs and ids', () => {
@@ -126,4 +69,49 @@ test('spotify: replaceItems chunks by 100 (PUT then POST)', async () => {
   const sp = new SpotifyClient({ clientId: 'c', storage, fetchImpl: async (url, o) => { calls.push([o.method, JSON.parse(o.body).uris.length]); return res({ snapshot_id: 's' }); }, sleep: noSleep });
   await sp.replaceItems('x', Array.from({ length: 250 }, (_, i) => `spotify:track:${i}`));
   assert.deepEqual(calls, [['PUT', 100], ['POST', 100], ['POST', 50]]);
+});
+
+test('flowserver: posts tracks, polls the job, returns the result; reports progress', async () => {
+  const calls = [];
+  let polls = 0;
+  const fetchImpl = async (url, opts = {}) => {
+    calls.push([opts.method ?? 'GET', url, opts.body ? JSON.parse(opts.body) : null]);
+    if (url === 'api/jobs') return res({ id: 'j1' }, 202);
+    polls++;
+    return polls < 3 ? res({ status: 'running', progress: { phase: 'match', done: polls, total: 2, overall: polls / 4 } }) : res({ status: 'done', result: { tracks: {}, artists: {} } });
+  };
+  const progress = [];
+  const out = await enrichOnServer([{ id: 'p0', name: 'Roads', artists: ['Portishead'], durationMs: 1 }], { fetchImpl, sleep: noSleep, onProgress: (j) => progress.push(j.status) });
+  assert.deepEqual(out, { tracks: {}, artists: {} });
+  assert.deepEqual(calls[0][2], { tracks: [{ id: 'p0', name: 'Roads', artists: ['Portishead'] }], options: { bpm: false } });
+  assert.deepEqual(progress, ['running', 'running', 'done']);
+});
+
+test('flowserver: server errors surface as FlowServerError; abort cancels the job', async () => {
+  await assert.rejects(enrichOnServer([{ id: 'a', name: 'x', artists: [] }], { fetchImpl: async () => res({ error: 'Too many analyses' }, 429), sleep: noSleep }), /Too many analyses/);
+  const ac = new AbortController();
+  const deleted = [];
+  const fetchImpl = async (url, opts = {}) => {
+    if (opts.method === 'DELETE') { deleted.push(url); return res({}, 204); }
+    if (url === 'api/jobs') return res({ id: 'j2' }, 202);
+    ac.abort();
+    return res({ status: 'running', progress: {} });
+  };
+  await assert.rejects(enrichOnServer([{ id: 'a', name: 'x', artists: [] }], { fetchImpl, sleep: noSleep, signal: ac.signal }), FlowServerError);
+  assert.deepEqual(deleted, ['api/jobs/j2']);
+});
+
+test('flowserver: toPipelineData builds the Maps the pipeline expects', () => {
+  const tracks = [{ id: 'p0', name: 'Teardrop', artists: ['Massive Attack'] }, { id: 'p1', name: 'x', artists: ['Nobody'] }];
+  const data = toPipelineData({
+    tracks: { p0: { mbid: 'r1', artistMbid: 'a1', similar: [{ mbid: 'r2', artist: 'Portishead', name: 'Roads', match: 1 }], tags: [{ name: 'trip hop', count: 3 }], bpm: 77 }, p1: { mbid: null, similar: [], tags: [] } },
+    artists: { 'massive attack': { mbid: 'a1', similar: [{ mbid: 'a2', name: 'Portishead', match: 1 }], tags: [] } },
+    failures: [{ what: 'search' }],
+  }, tracks);
+  assert.equal(data.trackMbid.get('p0'), 'r1');
+  assert.equal(data.trackMbid.has('p1'), false);
+  assert.equal(data.artistMbid.get('massive attack'), 'a1');
+  assert.equal(data.trackSimilar.get('p0')[0].name, 'Roads');
+  assert.equal(data.bpm.get('p0'), 77);
+  assert.equal(data.failures.length, 1);
 });

@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { analyze } from '../js/core/pipeline.js';
 import { fromSnapshot } from '../js/core/serialize.js';
-import { demoPlaylist, demoLastfm } from '../js/demo/fixture.js';
+import { demoPlaylist, demoSimilarity } from '../js/demo/fixture.js';
 
 const args = process.argv.slice(2);
 const file = args.find((a) => !a.startsWith('--') && !/^[\d.]+$/.test(a) && !['party', 'ramp', 'plateau', 'descend', 'similarity', 'flow', 'era', 'bpm', 'song', 'uri', 'none'].includes(a));
@@ -19,7 +19,7 @@ for (const k of ['arc', 'intra', 'dedupe']) if (opt(k)) options[k] = opt(k);
 
 let name; let items; let data;
 if (file) ({ playlist: { name } = {}, items, data } = fromSnapshot(JSON.parse(readFileSync(file, 'utf8'))));
-else { const d = demoPlaylist(); name = d.name; items = d.items; data = demoLastfm(items); }
+else { const d = demoPlaylist(); name = d.name; items = d.items; data = demoSimilarity(items); }
 
 const r = analyze(items, data, options);
 const label = (id) => { const t = r.trackById.get(id); return `${t.artists[0]} — ${t.name}`; };

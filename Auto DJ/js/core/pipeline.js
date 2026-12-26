@@ -1,4 +1,4 @@
-// Pure end-to-end pipeline: playlist items + Last.fm data + options → result.
+// Pure end-to-end pipeline: playlist items + similarity data + options → result.
 // No network, no DOM: everything here is unit-testable and re-runs instantly
 // when the user moves a slider.
 

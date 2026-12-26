@@ -1,6 +1,6 @@
-// Demo playlist + synthetic Last.fm-shaped data. Used by the "Try the demo"
+// Demo playlist + synthetic similarity data (same shape as the server result). Used by the "Try the demo"
 // button (no credentials needed) and by the unit tests. The similarity data is
-// generated deterministically to look like real Last.fm output: sparse track
+// generated deterministically to look like real ListenBrainz output: sparse track
 // similarity, denser artist similarity, noisy tags, one track with no data.
 
 import { mulberry32 } from '../core/graph.js';
@@ -61,15 +61,15 @@ export function demoPlaylist() {
     const j = Math.floor(rand() * (i + 1));
     [items[i], items[j]] = [items[j], items[i]];
   }
-  // A duplicate (other version of the same song) and a track Last.fm doesn't know.
+  // A duplicate (other version of the same song) and a track nobody knows.
   items.push({ ...items.find((t) => t.name === 'Teardrop'), id: 'dup-1', uri: 'spotify:track:demodup', name: 'Teardrop - 2006 Remaster' });
   items.push({ id: 'unknown-1', uri: 'spotify:track:demounk', name: 'Bedroom Demo #3', artists: ['My Cousin\'s Band'], album: 'demo', durationMs: 201000, releaseDate: '2025', isLocal: false });
   items.forEach((t, i) => { t.position = i; });
   return { name: 'NYE 2027 — collab (demo)', items, style };
 }
 
-/** Last.fm-shaped data for demoPlaylist(). */
-export function demoLastfm(items) {
+/** Similarity data for demoPlaylist(), shaped like toPipelineData() output. */
+export function demoSimilarity(items) {
   const rand = mulberry32(99);
   const trackSimilar = new Map();
   const artistSimilar = new Map();

@@ -4,122 +4,126 @@
 
 Everyone at the party dumped songs into a single collaborative playlist: post-punk, pop, punk, alt-rock, trip-hop, all mixed up. Playlist Flow groups the songs into **sets of similar-sounding music** (one post-punk set, one trip-hop set, and so on). It then **plans the night**: sets follow an energy arc (warm-up → peak → late night), songs within a set are chained by similarity, a "bridge" song eases each change of set, and the same artist never plays twice in a row.
 
-It's a **single static web page**. Everything runs in your browser: no server, no account, no tracking. Host it on GitHub Pages (or any static host) and share the link.
+It's a small **Node server, with zero npm dependencies**. It serves the page and keeps a **shared cache** of open music-similarity data from [ListenBrainz](https://listenbrainz.org) and [MusicBrainz](https://musicbrainz.org). Once one person has analysed a song, it's instant for everyone after. Your Spotify login stays in your browser; the server only ever sees song titles.
 
-> **Live:** <https://saintecroquette.github.io/AutoDJ/>. Try it without any setup: open the page and click **"Try the demo playlist"**.
+> Try it without any setup: run the server, open the page and click **"Try the demo playlist"**.
 
 ---
 
 ## What you get
 
-- **Sets**: named piles of songs ("post-punk · new wave", "trip-hop · downtempo"), each with a start time, length, energy and top tags. Ready for a DJ to pick up, or for automatic mixing between songs of the same style.
-- **Night plan**: the running order with clock times (from "Party starts at"), an energy chart with the target arc, and a similarity indicator for each transition.
-- **Tuning, live**: night shape (party / ramp / plateau / wind-down / pure similarity), maximum set length, similarity threshold, duplicate handling, and ordering within a set (smoothest transitions / release date / tempo).
+- **Sets**: named groups of songs ("new wave · post-punk", "trip-hop · downtempo"), each with a start time, length, energy and genre tags.
+- **Night plan**: the running order with clock times, an energy chart with the target arc, and a similarity indicator for each transition.
+- **Live tuning**: night shape (party / ramp / plateau / wind-down / pure similarity), maximum set length, similarity threshold, duplicates, and ordering within a set (smoothest / release date / tempo).
 - **Output**, written to Spotify only when you click:
   - **Save as a new playlist** `"<name> — Flow (YYYY-MM-DD)"`. This is the recommended choice.
-  - **Save each set as its own playlist** `"<name> — Set 3: post-punk · new wave"`. Handy when several DJs each take a set.
-  - **Reorder the original**, after a confirmation. It uses *move* operations, so Spotify keeps who added each song and when.
-  - **CSV / text export** of the running order, plus an **analysis-data JSON** you can re-run offline.
+  - **Save each set as its own playlist**. Handy when several DJs share the night.
+  - **Reorder the original**, after a confirmation. It uses *move* operations, so Spotify keeps who added each song.
+  - **CSV / text export**, plus an analysis-data JSON you can replay offline.
 
-## How it works (short version)
+## How it works
 
-Spotify no longer gives third-party apps audio features, recommendations, related artists or radio (all removed in Nov 2024). So the "sound" of a song comes from **Last.fm listening data**:
+Spotify no longer gives apps audio features, recommendations or radio (removed Nov 2024). Since 1 Dec 2026, **Last.fm's API requires a paid Pro subscription**. So the "sound" comes from **ListenBrainz**, the open-data alternative (free, no key):
 
-1. Read the playlist from Spotify.
-2. For each song and artist, ask Last.fm for `track.getSimilar`, `artist.getSimilar` and the top tags.
-3. Link two songs **of the playlist** when Last.fm says they're similar, when they share an artist, or when their tags overlap strongly.
-4. Cluster the graph: connected components above a threshold, then Louvain community detection to split piles that are too big or too long.
-5. Order the sets along the energy arc, chain the songs within each set by similarity, choose bridge songs, and keep the same artist from playing twice in a row.
+1. The browser reads the playlist from Spotify and sends titles and artists to the server.
+2. The server **matches** each song to its MusicBrainz recording. It searches, drops covers, live versions and karaoke, then keeps the most-listened version. It then fetches **similar recordings** ("people who listen to this also listen to…"), **similar artists** and **genre tags**. Everything is cached in SQLite and shared by all users.
+3. The browser builds a similarity graph *between the playlist's own songs*, clusters it into sets, and plans the night.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Setup (about 3 minutes, once)
+## Run it
 
-You need two free keys. Paste them into **Settings** on the page. They are stored only in your browser.
+Requires **Node ≥ 22.13** (for built-in SQLite). There's nothing to install.
 
-### 1. Spotify Client ID
+```bash
+cp .env.example .env      # set SPOTIFY_CLIENT_ID (see below)
+npm start                 # → http://127.0.0.1:8000/
+```
 
-1. Go to <https://developer.spotify.com/dashboard> → **Create app**.
-2. **APIs used**: tick **Web API**.
-3. **Redirect URIs**: add the exact address of the page, with the trailing slash:
-   - GitHub Pages: `https://<you>.github.io/<repo>/`
-   - Local dev: `http://127.0.0.1:8000/`. Spotify does **not** accept `localhost`; use the loopback IP.
+Or with Docker:
 
-   Settings shows the exact URI to copy.
-4. Copy the **Client ID** into Settings. There's **no client secret**: the page uses the PKCE flow, made for browser apps.
-5. Scopes requested at login: `playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public`. Collaborative playlists are always private, hence the "private" scopes.
+```bash
+docker compose up -d      # → http://127.0.0.1:8000/, cache in a volume
+```
 
-**Spotify's Personal-tier limits (2026):** the app owner needs Spotify **Premium**, and an app works for the owner plus **up to 5 other users** you add under *User Management* in the dashboard. For a public site, each visitor should create their own Client ID (same 3 steps). The Settings dialog is built for that.
+Putting it online with HTTPS: see **[docs/DEPLOY.md](docs/DEPLOY.md)**. CI publishes `ghcr.io/saintecroquette/autodj:latest` on every push to `main`.
 
-### 2. Last.fm API key
+### Configuration (`.env`)
 
-1. Go to <https://www.last.fm/api/account/create>. Any name is fine; the callback URL can stay empty.
-2. Copy the **API key** into Settings. You don't need the shared secret: the page only uses read-only methods.
+| Variable | Default | |
+|---|---|---|
+| `SPOTIFY_CLIENT_ID` | — | Your Spotify app's Client ID (public; there's **no secret**). Without it, users paste their own in Settings. |
+| `LISTENBRAINZ_TOKEN` | — | Optional, free ([listenbrainz.org/settings](https://listenbrainz.org/settings/)). Enables ListenBrainz's batched song matcher, which is faster and more accurate. |
+| `PORT` / `HOST` | `8000` / `127.0.0.1` | Docker sets `HOST=0.0.0.0`. |
+| `DB_PATH` | `./data/cache.sqlite` | The shared cache. |
+| `LB_RPS` | `1` | Requests per second to ListenBrainz Labs. Please stay polite. |
+| `ENABLE_TEMPO` | `1` | Optional BPM lookup from Deezer (best effort). |
+| `CONTACT_URL` | repo URL | Sent in the User-Agent, as MetaBrainz asks. |
+| `TRUST_PROXY` | `0` | Set to `1` behind Caddy/nginx (per-IP limits use `X-Forwarded-For`). |
+| `JOBS_PER_HOUR` | `60` | Per-IP analysis limit. |
 
-Last.fm responses are cached in your browser (IndexedDB, 30 days). Re-analysing a playlist, or analysing one that overlaps with it, is nearly instant.
+### Spotify app (once, about 3 minutes)
+
+1. Go to <https://developer.spotify.com/dashboard> → **Create app**, and tick **Web API**.
+2. **Redirect URIs**: add the exact URL of your page, trailing slash included:
+   - production: `https://your-domain/`
+   - local: `http://127.0.0.1:8000/` (Spotify refuses `localhost`).
+3. Put the **Client ID** in `.env`. You don't need the client secret: login uses PKCE in the browser.
+4. **Personal-tier limits:** the app owner needs Spotify **Premium**, and the app works for the owner plus **5 users** you add under *User Management* (their Spotify e-mail addresses). Friends who aren't on that list can paste their own Client ID in the page's Settings.
+
+Scopes requested: `playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public`. Collaborative playlists are always private.
 
 ---
 
 ## Usage
 
 1. **Connect Spotify**, then paste a playlist link or pick one of your playlists.
-2. Wait while Last.fm is queried. It's polite: about 4 requests/second, so roughly 2 minutes for 200 songs the first time and seconds afterwards.
-3. Look at the sets and the running order, and tune with the controls. Changes apply instantly; there are no new API calls.
-4. Save: **new playlist** first. Use "reorder the original" only once you're happy.
-
-You can read any playlist your account can see. You can **reorder** a playlist only if you own it or it's collaborative and you're a collaborator. Copies always work.
-
-## Publish your own copy (GitHub Pages)
-
-1. Fork or push this repository to GitHub. The web app lives in the `Auto DJ/` folder of the repo.
-2. **Settings → Pages → Source: GitHub Actions.** The included workflow (`.github/workflows/pages.yml` at the repo root) runs the tests and deploys `Auto DJ/` on every push to `main` that touches it.
-3. Add `https://<you>.github.io/<repo>/` as a Redirect URI of your Spotify app.
-4. Optional: put your Client ID and Last.fm key in `js/config.js` so your friends don't have to paste them. Both are public identifiers in a browser app; **never** put a client *secret* there. Remember the 5-user limit: add your friends' Spotify e-mails under *User Management*.
-
-Any static host works (Netlify, Cloudflare Pages, `python3 -m http.server`). There's no build step.
+2. Wait for the analysis. Songs already in the cache are instant. New songs take about 1–2 s each (ListenBrainz asks for 1 request per second), so a fresh 200-song playlist takes about 5–7 minutes the first time. Adding `LISTENBRAINZ_TOKEN` makes it faster.
+3. Tune the sets with the controls. Changes are instant and make no new requests.
+4. Save: **new playlist** first, and "reorder the original" only when you're happy.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| `INVALID_CLIENT: Invalid redirect URI` at login | The page URL must match a Redirect URI in your Spotify app **exactly**: scheme, host, port, path, trailing slash. Use `127.0.0.1`, not `localhost`. |
-| `Spotify 403` | Your account isn't allow-listed on that Client ID (*User Management*), or you can't edit that playlist. 403s on `audio-features`, `recommendations` or `related-artists` mean someone tried a deprecated endpoint. Those are gone for new apps, and this project deliberately doesn't use them. **Don't work around them.** |
-| `Spotify 404` on a playlist | It's private and not yours, or it's a Spotify editorial playlist (not readable by third-party apps). |
-| "Last.fm: Invalid API key" | Check the key in Settings (it's the *API key*, not the shared secret). |
-| Many songs end up "unsorted" | Last.fm has no data for them (very new or obscure tracks, local files). Lower the similarity threshold, or accept them as a final "anything goes" block. |
-| One giant set | Lower "Split piles above" or "Max set length". If the songs are all genuinely similar, the app keeps them together on purpose. |
-| Everything in tiny sets | Lower the similarity threshold (try 0.08). |
-| "Reorder the original" refuses | Someone changed the playlist after you analysed it. Analyse again. |
+| `INVALID_CLIENT: Invalid redirect URI` | The page URL must match a Redirect URI of the Spotify app **exactly** (scheme, host, port, trailing slash). Use `127.0.0.1`, not `localhost`. |
+| `Spotify 403` | Your account isn't on the app's *User Management* list, or you can't edit that playlist. 403s on `audio-features` or `recommendations` mean someone used a deprecated endpoint. Those are gone and are **not** used here. Don't work around them. |
+| `Spotify 404` on a playlist | It's private and not yours, or it's a Spotify editorial playlist (not readable by apps). |
+| Songs "not found in MusicBrainz" | Very new, obscure, or local songs. They're still grouped by artist and tags when possible; otherwise they go to the final "unsorted" block. MusicBrainz is open: you can add missing songs there. |
+| Analysis is slow | First run on new songs is rate-limited by design. Set `LISTENBRAINZ_TOKEN`. Later runs are cached. |
+| "Too many analyses" | Per-IP limit (`JOBS_PER_HOUR`). |
+| One giant set / tiny sets | Use the "Split piles above", "Max set length" and similarity threshold controls. |
+| "Reorder the original" refuses | The playlist changed after the analysis. Analyse again. |
 
 ## Privacy
 
-The page talks directly from your browser to `api.spotify.com`, `accounts.spotify.com` and `ws.audioscrobbler.com` (plus `api.deezer.com` if you opt in to the BPM lookup). Your token, keys and cache stay in your browser's storage. A Content-Security-Policy blocks every other destination.
+- The **browser** talks to Spotify directly (PKCE). The token never reaches the server.
+- The **server** receives song titles and artist names only. It forwards them to ListenBrainz/MusicBrainz (and Deezer if tempo is enabled), caches the answers, and keeps finished jobs in memory for 1 hour. No accounts and no tracking.
 
 ## Development
 
 ```bash
-npm test                 # offline unit tests (node:test, no dependencies)
-npm run serve            # http://127.0.0.1:8000/
-node scripts/inspect.mjs                     # run the pipeline on the demo, in the terminal
-node scripts/inspect.mjs snapshot.json --edges --minWeight 0.2   # on a real playlist export
-node scripts/screenshot.mjs node scripts/inspect.mjs snapshot.json --edges --minWeight 0.2   # on a real playlist exportnode scripts/inspect.mjs snapshot.json --edges --minWeight 0.2   # on a real playlist export node scripts/e2e-mock.mjs   # headless browser checks (need Playwright; see file headers)
-LASTFM_API_KEY=... npm test                  # also run the live Last.fm test
+npm test                     # offline tests (node:test): core, API clients, server, HTTP
+npm run dev                  # server with auto-reload
+npm run live-check           # demo songs through the REAL ListenBrainz + clustering (uses ./data cache)
+LIVE=1 npm test              # + live ListenBrainz integration test
+node scripts/inspect.mjs [snapshot.json] --edges    # replay the pipeline in the terminal
+node scripts/e2e-mock.mjs    # real server + fake ListenBrainz + mocked Spotify, in a headless browser
 ```
 
-No framework, no bundler, no npm dependencies: plain ES modules. See [CLAUDE.md](CLAUDE.md) for conventions and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the algorithm.
+No framework, no bundler, no npm dependencies. See [CLAUDE.md](CLAUDE.md) for conventions.
 
 ## Roadmap / ideas
 
-- **More similarity sources**: ListenBrainz (similar recordings/artists, LB Radio; open data, MBID-based), MusicBrainz and Discogs genres/styles to fill Last.fm gaps.
-- **Key-aware mixing** (Camelot wheel) when a source for musical key is available.
-- **Drag-and-drop** manual edits to the running order before saving.
-- **Custom arc curves** (draw your own energy curve), plus fixed "moments" such as a midnight countdown track.
-- **Split by DJ**: assign sets to DJs with time slots.
+- Tuning the clustering on real playlists (French pop vs new wave, for instance).
+- Optional Last.fm provider for those who pay for Pro (server-side key).
+- Cache pre-warming: crawl the similar songs of popular songs during idle time.
+- Drag-and-drop edits, assigning sets to DJs, custom arc curves, key-aware (Camelot) mixing.
 
-## Credits / prior art
+## Credits
 
-Ideas mined from [IntelliDJ](https://github.com/OhmGeek/IntelliDJ), [spotify-playlist-sorter](https://github.com/harrisonpim/spotify-playlist-sorter), [spotgen](https://github.com/epsil/spotgen), [spotify-similar-tracks](https://github.com/SergioSkomolo/spotify-similar-tracks), [playlist-builder](https://github.com/mattwparas/playlist-builder) and "Automatic Playlist Sequencing and Transitions" (ISMIR 2017). Similarity data © Last.fm users. Not affiliated with Spotify or Last.fm.
+Similarity and metadata: [ListenBrainz](https://listenbrainz.org) and [MusicBrainz](https://musicbrainz.org) (MetaBrainz Foundation, open data). Tempo: Deezer API. Ideas from IntelliDJ, spotify-playlist-sorter, spotgen, spotify-similar-tracks, playlist-builder and ISMIR 2017 "Automatic Playlist Sequencing and Transitions". Not affiliated with Spotify.
 
 License: MIT.

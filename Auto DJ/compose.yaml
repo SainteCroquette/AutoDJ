@@ -1,0 +1,19 @@
+# docker compose up -d   → http://127.0.0.1:8000/
+# Put it behind HTTPS (see docs/DEPLOY.md) — Spotify only accepts https redirect URIs
+# (or http://127.0.0.1 for local use).
+services:
+  playlist-flow:
+    build: .
+    # or use the image published by CI:
+    # image: ghcr.io/saintecroquette/autodj:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      DB_PATH: /data/cache.sqlite
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - cache:/data
+volumes:
+  cache:

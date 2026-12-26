@@ -1,4 +1,4 @@
-// Last.fm community tags: cleaning, energy heuristics, pile naming.
+// Community/genre tags (MusicBrainz): cleaning, energy heuristics, pile naming.
 
 import { normArtist } from './normalize.js';
 
@@ -31,7 +31,7 @@ export function isUsefulTag(tag, artistNames = new Set()) {
 }
 
 /**
- * Normalise a raw Last.fm tag list ([{name, count}]) to a weight map
+ * Normalise a raw tag list ([{name, count}]) to a weight map
  * {tag: weight in 0..1}, keeping the top `limit` useful tags.
  */
 export function tagVector(rawTags, artistNames, limit = 12) {

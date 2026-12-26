@@ -1,6 +1,6 @@
-// Normalisation of artist / title strings so Last.fm results can be matched
+// Normalisation of artist / title strings so ListenBrainz/MusicBrainz results can be matched
 // back to Spotify tracks. Matching raw text is unreliable: Spotify titles carry
-// "- Remastered 2011", "(feat. X)", "- Live at ...", Last.fm often doesn't (or
+// "- Remastered 2011", "(feat. X)", "- Live at ...", MusicBrainz often doesn't (or
 // the other way round). We match on normalised `artist|title` keys only.
 
 const VERSION_WORDS = [
@@ -51,15 +51,15 @@ export function trackKey(artist, title) {
   return `${normArtist(artist)}|${normTitle(title)}`;
 }
 
-/** Spotify credits several artists; Last.fm usually only knows the first. */
+/** Spotify credits several artists; similarity sources mostly key on the first. */
 export function primaryArtist(track) {
   return track.artists?.[0] ?? '';
 }
 
 /**
- * Title to *send* to Last.fm: same cleaning as normTitle (drop "- Remastered",
- * "(feat. X)", "(Live)") but keeps case and punctuation, which Last.fm's
- * autocorrect handles better than our lowercase keys.
+ * Title to *send* to search APIs: same cleaning as normTitle (drop "- Remastered",
+ * "(feat. X)", "(Live)") but keeps case and punctuation, which search
+ * engines handle better than our lowercase keys.
  */
 export function cleanQueryTitle(title) {
   let s = String(title ?? '');

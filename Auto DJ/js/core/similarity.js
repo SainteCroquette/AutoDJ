@@ -1,11 +1,13 @@
-// Build a weighted similarity graph between *playlist* tracks from Last.fm data.
+// Build a weighted similarity graph between *playlist* tracks from
+// ListenBrainz data (fetched and cached by our server).
 //
 // Signals (combined with a noisy-OR so independent evidence adds up but never
 // exceeds 1):
-//   1. track.getSimilar  — B is in A's similar list (or vice versa). Primary.
-//   2. artist.getSimilar — A's artist is similar to B's artist. Much denser than
-//      track similarity (which is empty for most non-hit tracks), so it rescues
-//      the long tail. Down-weighted.
+//   1. similar recordings — B is in A's similar list (or vice versa). Primary.
+//      Matched by MusicBrainz recording MBID, falling back to normalised
+//      artist|title (different releases of a song can have different MBIDs).
+//   2. similar artists    — A's artist is similar to B's artist. Much denser
+//      than track similarity, so it rescues the long tail. Down-weighted.
 //   3. same artist       — two songs by the same artist belong in the same pile.
 //   4. tag cosine        — community tags overlap strongly. Weakest, only used
 //      above a cosine floor, mostly to attach otherwise isolated tracks.
@@ -15,8 +17,8 @@ import { normArtist, trackKey } from './normalize.js';
 import { tagVector, cosine } from './tags.js';
 
 export const DEFAULT_WEIGHTS = {
-  track: 1.0, // multiplier on Last.fm track match (0..1)
-  artist: 0.5, // multiplier on Last.fm artist match (0..1)
+  track: 1.0, // multiplier on similar-recording match (0..1, relative to the best match)
+  artist: 0.5, // multiplier on similar-artist match (0..1)
   sameArtist: 0.55,
   tags: 0.35, // multiplier on tag cosine
   tagMinCos: 0.5, // ignore tag similarity below this cosine
@@ -34,7 +36,7 @@ function noisyOr(values) {
 
 /**
  * Build the per-track tag vector: track tags, topped up with artist tags when
- * the track has few (track-level tags are sparse on Last.fm).
+ * the track has few (recording-level tags are sparse).
  */
 export function buildTagVectors(tracks, data, artistNames) {
   const vectors = new Map();
@@ -51,9 +53,10 @@ export function buildTagVectors(tracks, data, artistNames) {
 
 /**
  * @param {Array} tracks   unique playlist tracks ({id, name, artists[]})
- * @param {object} data    { trackSimilar, artistSimilar, trackTags, artistTags }:
- *                         Maps; trackSimilar keyed by track id, artist* keyed by
- *                         normArtist(name). A value of null/undefined = no data.
+ * @param {object} data    { trackSimilar, artistSimilar, trackTags, artistTags,
+ *                         trackMbid?, artistMbid? }: Maps; track* keyed by track
+ *                         id, artist* keyed by normArtist(name). Similar entries:
+ *                         {artist, name, match, mbid?}. Missing value = no data.
  * @returns {{edges: Map, vectors: Map, noData: Set}}
  */
 export function buildGraphData(tracks, data, weights = DEFAULT_WEIGHTS) {
@@ -63,7 +66,13 @@ export function buildGraphData(tracks, data, weights = DEFAULT_WEIGHTS) {
   const artistNames = new Set();
   const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); if (!m.get(k).includes(v)) m.get(k).push(v); };
 
+  const byMbid = new Map(); // recording MBID → [trackId]
+  const byArtistMbid = new Map(); // artist MBID → [trackId]
   for (const t of tracks) {
+    const rm = data.trackMbid?.get(t.id);
+    if (rm) push(byMbid, rm, t.id);
+    const am = data.artistMbid?.get(normArtist(t.artists[0] ?? ''));
+    if (am) push(byArtistMbid, am, t.id);
     for (const a of t.artists) {
       const na = normArtist(a);
       artistNames.add(na);
@@ -90,14 +99,12 @@ export function buildGraphData(tracks, data, weights = DEFAULT_WEIGHTS) {
     if (!sims?.length && !asims?.length && !hasTags) noData.add(t.id);
 
     for (const s of sims ?? []) {
-      for (const other of byKey.get(trackKey(s.artist, s.name)) ?? []) {
-        add(t.id, other, 'track', Number(s.match) * W.track);
-      }
+      const others = new Set([...(s.mbid ? byMbid.get(s.mbid) ?? [] : []), ...(byKey.get(trackKey(s.artist, s.name)) ?? [])]);
+      for (const other of others) add(t.id, other, 'track', Number(s.match) * W.track);
     }
     for (const s of asims ?? []) {
-      for (const other of byArtist.get(normArtist(s.name)) ?? []) {
-        add(t.id, other, 'artist', Number(s.match) * W.artist);
-      }
+      const others = new Set([...(s.mbid ? byArtistMbid.get(s.mbid) ?? [] : []), ...(byArtist.get(normArtist(s.name)) ?? [])]);
+      for (const other of others) add(t.id, other, 'artist', Number(s.match) * W.artist);
     }
   }
 

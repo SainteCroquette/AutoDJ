@@ -1,7 +1,7 @@
-// (De)serialise an analysis snapshot (playlist items + Last.fm data) so a real
+// (De)serialise an analysis snapshot (playlist items + similarity data) so a real
 // playlist can be re-run offline: `node scripts/inspect.mjs snapshot.json`.
 
-const MAP_KEYS = ['trackSimilar', 'trackTags', 'artistSimilar', 'artistTags', 'bpm'];
+const MAP_KEYS = ['trackSimilar', 'trackTags', 'trackMbid', 'artistSimilar', 'artistTags', 'artistMbid', 'bpm'];
 
 export function toSnapshot({ playlist, items, lfData, bpm }) {
   const data = {};

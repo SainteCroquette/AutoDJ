@@ -7,7 +7,7 @@ import { components, louvain, clusterTracks } from '../js/core/graph.js';
 import { orderPiles, declump, sequence, sameArtist, ARCS } from '../js/core/sequence.js';
 import { analyze, prepareTracks } from '../js/core/pipeline.js';
 import { tagVector, namePile, vectorEnergy } from '../js/core/tags.js';
-import { demoPlaylist, demoLastfm } from '../js/demo/fixture.js';
+import { demoPlaylist, demoSimilarity } from '../js/demo/fixture.js';
 
 const T = (id, artist, name, extra = {}) => ({ id, uri: `spotify:track:${id}`, name, artists: [artist], durationMs: 200000, releaseDate: '2000', ...extra });
 
@@ -166,7 +166,7 @@ test('prepareTracks drops local files and duplicate versions', () => {
 
 test('demo playlist: one style per pile, trip-hop last, no back-to-back artists, deterministic', () => {
   const { items, style } = demoPlaylist();
-  const data = demoLastfm(items);
+  const data = demoSimilarity(items);
   const r = analyze(items, data);
   assert.equal(r.backToBack.length, 0);
   assert.deepEqual(r.orphans, ['unknown-1']);
@@ -177,7 +177,7 @@ test('demo playlist: one style per pile, trip-hop last, no back-to-back artists,
   assert.equal(new Set(r.steps.map((s) => s.id)).size, r.tracks.length);
   assert.equal(r.steps.length, r.tracks.length);
   // Same inputs → same output.
-  const r2 = analyze(items, demoLastfm(items));
+  const r2 = analyze(items, demoSimilarity(items));
   assert.deepEqual(r2.steps.map((s) => s.id), r.steps.map((s) => s.id));
 });
 
@@ -192,7 +192,7 @@ test('sequence handles empty playlist and single pile', () => {
 test('snapshot round-trip reproduces the same analysis', async () => {
   const { toSnapshot, fromSnapshot } = await import('../js/core/serialize.js');
   const { items } = demoPlaylist();
-  const lfData = demoLastfm(items);
+  const lfData = demoSimilarity(items);
   const snap = JSON.parse(JSON.stringify(toSnapshot({ playlist: { name: 'x' }, items, lfData, bpm: lfData.bpm })));
   const back = fromSnapshot(snap);
   assert.deepEqual(analyze(back.items, back.data).steps.map((s) => s.id), analyze(items, lfData).steps.map((s) => s.id));

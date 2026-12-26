@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { planMoves, applyMovesLocally, inPlaceTarget, applyCopy, applySets, applyInPlace, flowName, toCSV, toText, clockAt } from '../js/core/apply.js';
 import { analyze } from '../js/core/pipeline.js';
-import { demoPlaylist, demoLastfm } from '../js/demo/fixture.js';
+import { demoPlaylist, demoSimilarity } from '../js/demo/fixture.js';
 
 function fakeSpotify(items) {
   const calls = [];
@@ -26,7 +26,7 @@ function fakeSpotify(items) {
 
 function setup() {
   const { items } = demoPlaylist();
-  const result = analyze(items, demoLastfm(items));
+  const result = analyze(items, demoSimilarity(items));
   return { items, result };
 }
 

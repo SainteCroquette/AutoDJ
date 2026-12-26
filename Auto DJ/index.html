@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Playlist Flow — turn a messy collab playlist into DJ sets</title>
   <meta name="description" content="Sort a collaborative Spotify playlist into coherent sets (post-punk with post-punk, trip-hop with trip-hop) and a party arc. Runs entirely in your browser.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://api.deezer.com; connect-src https://api.spotify.com https://accounts.spotify.com https://ws.audioscrobbler.com; img-src 'self' https://i.scdn.co https://*.spotifycdn.com data:; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.spotify.com https://accounts.spotify.com; img-src 'self' https://i.scdn.co https://*.spotifycdn.com https://mosaic.scdn.co data:; style-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="css/style.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 24 Q10 4 16 14 T30 8' stroke='%232a78d6' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
   <script type="module" src="js/app.js"></script>
@@ -114,7 +114,7 @@
                 <option value="none">Keep everything</option>
               </select>
             </label>
-            <label class="check"><input type="checkbox" name="bpm"> <span>Fetch BPM from Deezer<br><small>experimental — enable it in Settings</small></span></label>
+            <label class="check"><input type="checkbox" name="bpm"> <span>Fetch BPM<br><small>experimental, from Deezer — often incomplete</small></span></label>
           </form>
         </details>
       </div>
@@ -140,7 +140,7 @@
           <div class="row">
             <button id="btn-csv" type="button" class="ghost">Download CSV</button>
             <button id="btn-copytext" type="button" class="ghost">Copy as text</button>
-            <button id="btn-snapshot" type="button" class="ghost" title="Playlist + Last.fm data, to re-run or tune offline with scripts/inspect.mjs">Download analysis data</button>
+            <button id="btn-snapshot" type="button" class="ghost" title="Playlist + similarity data, to re-run or tune offline with scripts/inspect.mjs">Download analysis data</button>
           </div>
         </div>
         <div class="table-wrap"><table id="seq"><thead><tr><th>#</th><th>Time</th><th>Track</th><th>Set</th><th title="How similar this track is to the previous one">Flow</th></tr></thead><tbody></tbody></table></div>
@@ -161,27 +161,17 @@
   </main>
 
   <footer>
-    <p>Runs 100% in your browser — no server, no tracking. Similarity data from <a href="https://www.last.fm/api" rel="noopener">Last.fm</a>. Not affiliated with Spotify. <a href="https://github.com/" id="repo-link" rel="noopener">Source</a></p>
+    <p>Your Spotify login stays in your browser — the server only sees song titles. Similarity data: <a href="https://listenbrainz.org" rel="noopener">ListenBrainz</a> &amp; <a href="https://musicbrainz.org" rel="noopener">MusicBrainz</a> (open data). Not affiliated with Spotify. <a href="https://github.com/SainteCroquette/AutoDJ" id="repo-link" rel="noopener">Source</a></p>
   </footer>
 
   <dialog id="dlg-settings">
     <form method="dialog" id="form-settings">
       <h2>Settings</h2>
-      <p class="hint">Stored only in this browser. See the README for a 3-minute setup.</p>
-      <label>Spotify Client ID
+      <p class="hint">Stored only in this browser. Leave empty to use this server's app.</p>
+      <label>Spotify Client ID (optional)
         <input name="clientId" autocomplete="off" spellcheck="false" placeholder="32 hex characters">
       </label>
       <p class="hint small">Create an app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> (Web API) and add this exact Redirect URI:<br><code id="redirect-uri"></code> <button type="button" class="ghost tiny" id="btn-copy-redirect">Copy</button><br>Personal apps allow you + 5 users: add your friends’ Spotify emails under <em>User Management</em>, or let each of them use their own Client ID.</p>
-      <label>Last.fm API key
-        <input name="lastfmKey" autocomplete="off" spellcheck="false" placeholder="32 hex characters">
-      </label>
-      <p class="hint small">Free at <a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">last.fm/api/account/create</a>. Only the API key is needed (no secret).</p>
-      <label class="check"><input type="checkbox" name="deezer"> Allow the experimental Deezer BPM lookup</label>
-      <p class="hint small">Deezer’s API can only be reached via JSONP, which runs a script from api.deezer.com on this page. Off by default.</p>
-      <div class="row">
-        <button type="button" id="btn-clear-cache" class="ghost">Clear Last.fm cache</button>
-        <span id="cache-size" class="hint small"></span>
-      </div>
       <div class="row end">
         <button value="cancel" class="ghost">Cancel</button>
         <button value="save" class="primary">Save</button>
@@ -207,12 +197,12 @@
       <h2>How it works</h2>
       <ol>
         <li><strong>Read</strong> the playlist from Spotify.</li>
-        <li><strong>Ask Last.fm</strong>, for every song and artist, which songs/artists listeners consider similar — the closest public thing to “song radio”.</li>
-        <li><strong>Link</strong> two songs of the playlist when Last.fm says they’re similar (or same artist, or strongly overlapping tags).</li>
+        <li><strong>Ask ListenBrainz</strong> (open listening data), for every song and artist, which songs/artists people listen to together — the closest open thing to “song radio”. The server caches answers for everyone.</li>
+        <li><strong>Link</strong> two songs of the playlist when they’re similar (or same artist, or strongly overlapping genre tags).</li>
         <li><strong>Pile</strong> linked songs together (graph clustering) — one pile per style: a post-punk set, a trip-hop set…</li>
         <li><strong>Plan the night</strong>: sets follow an energy arc, songs inside a set are chained by similarity, a “bridge” song eases each set change, and the same artist never plays twice in a row.</li>
       </ol>
-      <p class="hint">Spotify no longer gives apps audio features, recommendations or radio data (since Nov 2024), so the “sound” comes from Last.fm listening data and tags.</p>
+      <p class="hint">Spotify no longer gives apps audio features, recommendations or radio data (since Nov 2024), so the “sound” comes from ListenBrainz listening data and MusicBrainz genre tags.</p>
       <div class="row end"><button value="close" class="primary">Got it</button></div>
     </form>
   </dialog>

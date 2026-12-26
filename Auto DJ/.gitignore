@@ -6,3 +6,5 @@ _site/
 snapshot*.json
 playlist-flow-snapshot*.json
 .DS_Store
+data/
+!.env.example
