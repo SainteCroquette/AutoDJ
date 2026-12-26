@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+*.log
+_site/
+snapshot*.json
+playlist-flow-snapshot*.json
+.DS_Store
